@@ -14,6 +14,10 @@ thank-you message is queued.
 | `netlify/functions/petpooja-webhook.mts` | The URL Petpooja calls for every order (`/api/petpooja`). Checks the outlet's secret, saves the raw data and processes the order. |
 | `lib/parse.ts` | Reads the Petpooja payload (order ID, phone, name, amount, status, items). |
 | `db/migrations/002_users.sql` | Dashboard logins (`users`), linked to restaurants. |
+| `db/migrations/003_growth_features.sql` | QR join page, membership tiers, automations, campaigns, feedback, `run_daily_automations()`. |
+| `netlify/functions/public.mts` | Customer-facing API at `/api/public/*`: QR join, check points, feedback. |
+| `netlify/functions/daily-automations.mts` | Runs every day at 9:00 AM IST: birthday, anniversary and win-back messages. |
+| `public/join/`, `public/feedback/` | Customer pages: join by QR / check points, and rate a visit. |
 | `netlify/functions/app.mts` | Dashboard API at `/api/app/*`: signup, login, stats, customers, points, bills, settings, branches, test bills. |
 | `lib/auth.ts` | Password hashing (scrypt) and signed login cookies. |
 | `public/app/` | The dashboard (plain HTML/CSS/JS, works on phones). Open `/app`. |
@@ -71,4 +75,5 @@ Petpooja's exact data format depends on the integration they turn on for you.
 
 - WhatsApp sender: a scheduled function that sends `message_queue` rows through Gupshup, Interakt or Meta.
 - Scheduled campaigns: birthday messages and "we miss you" messages for customers who haven't visited in 30+ days.
-- Password reset by email, and staff accounts with limited access.
+- Password reset by email (owners can already reset staff passwords).
+- A message sender that delivers `message_queue` through a WhatsApp Business API provider.

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
 import { handle } from "../netlify/functions/app.mts";
+import { handle as handlePublic } from "../netlify/functions/public.mts";
 
 const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
 
@@ -16,6 +17,7 @@ const sql: any = (strings: TemplateStringsArray, ...vals: unknown[]) => {
   const q = toQuery(strings, vals);
   return { q, then: (ok: any, err: any) => pool.query(q.text, q.vals).then((r) => r.rows).then(ok, err) };
 };
+sql.query = (text: string, vals: unknown[] = []) => pool.query(text, vals).then((r) => r.rows);
 sql.transaction = async (items: any[]) => {
   const c = await pool.connect();
   try {
@@ -37,7 +39,15 @@ async function call(method: string, path: string, body?: unknown, cookie?: strin
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   }), sql, SECRET);
   const setCookie = res.headers.get("set-cookie");
-  return { status: res.status, data: await res.json(), cookie: setCookie?.split(";")[0] };
+  const type = res.headers.get("content-type") ?? "";
+  return { status: res.status, data: type.includes("json") ? await res.json() : await res.text(), cookie: setCookie?.split(";")[0], type };
+}
+async function pub(method: string, path: string, body?: unknown) {
+  const res = await handlePublic(new Request(BASE + "/api/public" + path, {
+    method, headers: body !== undefined ? { "content-type": "application/json" } : {},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), sql);
+  return { status: res.status, data: await res.json() };
 }
 
 // --- signup two restaurants
@@ -126,6 +136,115 @@ assert.equal(ledgerSum, 10);
 assert.equal((await call("POST", "/outlets", { name: "Branch 2" }, a)).status, 200);
 r = await call("GET", "/me", undefined, a);
 assert.equal(r.data.outlets.length, 2);
+
+// ================= growth features =================
+// --- tiers
+r = await call("PUT", "/tiers", { tiers: [{ name: "Silver", min_spend: 0, earn_percent: 5 }, { name: "Gold", min_spend: 1000, earn_percent: 10 }] }, a);
+assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.tiers.length, 2);
+const gold = r.data.tiers.find((t: any) => t.name === "Gold");
+// swap names + delete one, in one save
+r = await call("PUT", "/tiers", { tiers: [{ id: gold.id, name: "Platinum", min_spend: 2000, earn_percent: 12 }] }, a);
+assert.equal(r.data.tiers.length, 1); assert.equal(r.data.tiers[0].name, "Platinum");
+assert.equal((await call("PUT", "/tiers", { tiers: [{ name: "A", min_spend: 0, earn_percent: 1 }, { name: "a", min_spend: 1, earn_percent: 2 }] }, a)).status, 400);
+r = await call("GET", "/settings", undefined, a);
+r = await call("PUT", "/settings", { ...r.data, tiers_enabled: true, join_bonus: 25, google_review_url: "https://g.page/r/test/review" }, a);
+assert.equal(r.status, 200, JSON.stringify(r.data));
+assert.equal((await call("PUT", "/settings", { restaurant_name: "x", earn_percent: 5, min_bill_amount: 0, welcome_bonus: 0, google_review_url: "javascript:alert(1)" }, a)).status, 400);
+
+// --- campaigns
+r = await call("GET", "/campaigns/audience?segment=all", undefined, a);
+const audience = r.data.count; assert.ok(audience >= 1);
+r = await call("GET", "/customers/" + cust.id, undefined, a);
+const before = r.data.customer.points_balance;
+r = await call("POST", "/campaigns", { name: "Diwali", segment: "all", message: "Hi {name}, {bonus} pts at {restaurant}! You have {points}.", bonus_points: 50 }, a);
+assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.recipients, audience);
+r = await call("GET", "/customers/" + cust.id, undefined, a);
+assert.equal(r.data.customer.points_balance, before + 50);
+r = await call("GET", "/messages", undefined, a);
+const camMsg = r.data.messages.find((m: any) => m.kind === "campaign" && m.customer_id === cust.id);
+assert.match(camMsg.message, /^Hi Renamed, 50 pts at Cafe A\+! You have \d+\.$/);
+r = await call("POST", "/campaigns", { name: "Later", segment: "regular", message: "See you", scheduled_at: new Date(Date.now() + 86400000).toISOString() }, a);
+const later = r.data.id;
+r = await call("GET", "/campaigns", undefined, a);
+assert.equal(r.data.campaigns.find((c: any) => c.id === later).status, "scheduled");
+assert.equal((await call("POST", `/campaigns/${later}/cancel`, {}, a)).status, 200);
+assert.equal((await call("POST", "/campaigns", { name: "x", segment: "tier", message: "y" }, a)).status, 400);
+r = await call("GET", "/campaigns/audience?segment=tier&tier=" + gold.id, undefined, a);
+assert.equal(r.status, 200);
+
+// --- automations
+r = await call("GET", "/automations", undefined, a);
+assert.equal(r.data.automations.length, 4);
+assert.equal((await call("PUT", "/automations/winback", { enabled: true, days: 45, bonus_points: 30, message: "Miss you {name}" }, a)).status, 200);
+assert.equal((await call("PUT", "/automations/winback", { enabled: true, days: 2, bonus_points: 30, message: "x" }, a)).status, 400);
+assert.equal((await call("PUT", "/automations/hack", { enabled: true, message: "x" }, a)).status, 404);
+
+// --- feedback (created by process_order for test bills)
+const fb = (await pool.query("select token from feedback f join restaurants r on r.id = f.restaurant_id where r.name = 'Cafe A+' limit 2")).rows;
+assert.equal(fb.length, 2);
+r = await pub("GET", "/feedback/" + fb[0].token); assert.equal(r.data.restaurant, "Cafe A+"); assert.equal(r.data.submitted, false);
+r = await pub("POST", "/feedback/" + fb[0].token, { rating: 5, comment: "Great food" });
+assert.equal(r.data.google_review_url, "https://g.page/r/test/review");
+assert.equal((await pub("POST", "/feedback/" + fb[0].token, { rating: 1 })).status, 400);
+r = await pub("POST", "/feedback/" + fb[1].token, { rating: 2, comment: "Slow" }); assert.equal(r.data.google_review_url, null);
+assert.equal((await pub("GET", "/feedback/zzz")).status, 404);
+r = await call("GET", "/feedback", undefined, a);
+assert.equal(r.data.summary.responses, 2); assert.equal(r.data.summary.average, 3.5);
+r = await call("GET", "/feedback?rating=2", undefined, a); assert.equal(r.data.feedback.length, 1);
+
+// --- public join page
+const slug = (await call("GET", "/me", undefined, a)).data.slug;
+r = await pub("GET", "/r/" + slug); assert.equal(r.data.name, "Cafe A+"); assert.equal(r.data.join_bonus, 25); assert.equal(r.data.tiers.length, 1);
+assert.equal((await pub("POST", `/r/${slug}/join`, { phone: "12345", name: "X", consent: true })).status, 400);
+assert.equal((await pub("POST", `/r/${slug}/join`, { phone: "9123456789", name: "X" })).status, 400);
+r = await pub("POST", `/r/${slug}/join`, { phone: "+91 91234 56789", name: "Neha", birthday: "1995-03-02", consent: true });
+assert.equal(r.data.is_new, true); assert.equal(r.data.points_balance, 25);
+r = await pub("POST", `/r/${slug}/join`, { phone: "9123456789", name: "Other", consent: true });
+assert.equal(r.data.is_new, false); assert.equal(r.data.points_balance, 25);
+r = await pub("POST", `/r/${slug}/points`, { phone: "9123456789" }); assert.equal(r.data.points_balance, 25);
+r = await pub("POST", `/r/${slug}/points`, { phone: "9000000000" }); assert.equal(r.data.found, false);
+assert.equal((await pub("GET", "/r/does-not-exist")).status, 404);
+r = await call("GET", "/customers?segment=joined_qr", undefined, a); assert.equal(r.data.total, 1);
+assert.equal(r.data.customers[0].name, "Neha");
+
+// --- add customer manually
+assert.equal((await call("POST", "/customers", { phone: "9988776655", name: "Walk-in" }, a)).status, 200);
+assert.equal((await call("POST", "/customers", { phone: "9988776655" }, a)).status, 409);
+
+// --- reports + CSV
+r = await call("GET", "/reports?days=30", undefined, a);
+assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.summary.bills, 5); assert.equal(r.data.weekly.length, 8);
+assert.ok(r.data.by_source.length >= 1); assert.ok(r.data.top_customers.length >= 1);
+r = await call("GET", "/customers.csv", undefined, a);
+assert.equal(r.status, 200); assert.match(r.type, /text\/csv/); assert.match(r.data, /Name,Phone,Email/); assert.match(r.data, /Neha/);
+assert.equal(r.data.trim().split("\r\n").length, 1 + (await call("GET", "/customers", undefined, a)).data.total);
+
+// --- team & roles
+assert.equal((await call("POST", "/team", { name: "Sam", email: "sam@x.com", password: "password123", role: "staff" }, a)).status, 200);
+assert.equal((await call("POST", "/team", { name: "Sam", email: "sam@x.com", password: "password123", role: "staff" }, a)).status, 409);
+r = await call("POST", "/login", { email: "sam@x.com", password: "password123" });
+const staff = r.cookie!;
+assert.equal((await call("GET", "/customers", undefined, staff)).status, 200);
+assert.equal((await call("POST", "/customers/" + cust.id + "/points", { type: "redeem", points: 1 }, staff)).status, 200);
+assert.equal((await call("POST", "/customers/" + cust.id + "/points", { type: "add", points: 100 }, staff)).status, 403);
+assert.equal((await call("PUT", "/settings", { restaurant_name: "Hacked", earn_percent: 5, min_bill_amount: 0, welcome_bonus: 0 }, staff)).status, 403);
+assert.equal((await call("GET", "/customers.csv", undefined, staff)).status, 403);
+assert.equal((await call("POST", "/campaigns", { name: "x", segment: "all", message: "y" }, staff)).status, 403);
+assert.equal((await call("GET", "/me", undefined, staff)).data.outlets.length, 0);
+r = await call("GET", "/team", undefined, a);
+const sam = r.data.team.find((t: any) => t.email === "sam@x.com");
+assert.equal((await call("PUT", "/team/" + sam.id, { role: "manager" }, a)).status, 200);
+assert.equal((await call("GET", "/customers.csv", undefined, staff)).status, 200);
+assert.equal((await call("POST", "/team", { name: "Z", email: "z@x.com", password: "password123" }, staff)).status, 403);
+assert.equal((await call("PUT", "/team/" + sam.id, { remove: true }, a)).status, 200);
+assert.equal((await call("GET", "/customers", undefined, staff)).status, 401);
+// B can't touch A's team
+assert.equal((await call("PUT", "/team/" + sam.id, { role: "staff" }, b)).status, 404);
+
+// --- password change
+assert.equal((await call("PUT", "/password", { current: "wrong", new: "newpassword1" }, a)).status, 400);
+assert.equal((await call("PUT", "/password", { current: "password123", new: "newpassword1" }, a)).status, 200);
+assert.equal((await call("POST", "/login", { email: "a@x.com", password: "newpassword1" })).status, 200);
 
 // --- logout clears cookie
 r = await call("POST", "/logout", {}, a);

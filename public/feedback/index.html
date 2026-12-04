@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf8f5">
+<meta name="robots" content="noindex">
+<title>How was your visit?</title>
+<link rel="stylesheet" href="/shared/public.css">
+</head>
+<body>
+<div class="wrap"><div class="card" id="c"><p class="center muted">Loading…</p></div></div>
+<script>
+"use strict";
+const token = new URLSearchParams(location.search).get("t") || "";
+const $c = document.getElementById("c");
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+async function api(method, body) {
+  const res = await fetch("/api/public/feedback/" + encodeURIComponent(token), { method,
+    headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+const LABELS = ["", "Very bad", "Bad", "Okay", "Good", "Excellent!"];
+function thanks(rating, review) {
+  $c.innerHTML = `<div class="logo">🙏</div><h1>Thank you!</h1>
+    <p class="sub">${rating >= 4 ? "We're so glad you enjoyed it." : "We're sorry it wasn't great. The team will look into it."}</p>
+    ${review ? `<p class="center">Would you share your experience on Google? It really helps us.</p>
+      <a class="btn" href="${esc(review)}" target="_blank" rel="noopener">Review us on Google</a>` : ""}`;
+}
+api("GET").then((f) => {
+  if (f.submitted) return thanks(f.rating, null);
+  let rating = 0;
+  $c.innerHTML = `<div class="logo">${esc((f.restaurant || "?").trim()[0]).toUpperCase()}</div>
+    <h1>How was your visit${f.customer ? ", " + esc(f.customer.split(" ")[0]) : ""}?</h1><p class="sub">${esc(f.restaurant)}</p>
+    <div class="stars" role="radiogroup" aria-label="Rating">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" role="radio" aria-label="${n} star${n > 1 ? "s" : ""}">★</button>`).join("")}</div>
+    <div class="center muted" id="lbl">Tap a star</div>
+    <form id="f"><label for="cm">Anything you'd like to tell us? <span class="muted" style="font-weight:400">(optional)</span></label>
+      <textarea id="cm" maxlength="1000"></textarea><div class="err" id="err"></div>
+      <button class="btn" type="submit" disabled>Send feedback</button></form>`;
+  const btns = [...$c.querySelectorAll("[data-n]")], send = $c.querySelector("button[type=submit]");
+  btns.forEach((b) => (b.onclick = () => {
+    rating = Number(b.dataset.n);
+    btns.forEach((x) => { x.classList.toggle("on", Number(x.dataset.n) <= rating); x.setAttribute("aria-checked", x === b); });
+    document.getElementById("lbl").textContent = LABELS[rating]; send.disabled = false;
+  }));
+  document.getElementById("f").onsubmit = async (e) => {
+    e.preventDefault(); if (!rating) return;
+    send.disabled = true;
+    try { const r = await api("POST", { rating, comment: document.getElementById("cm").value }); thanks(rating, r.google_review_url); }
+    catch (ex) { document.getElementById("err").textContent = ex.message; send.disabled = false; }
+  };
+}).catch((ex) => { $c.innerHTML = `<h1>Link not valid</h1><p class="sub">${esc(ex.message)}.</p>`; });
+</script>
+</body>
+</html>
