@@ -72,11 +72,15 @@ function shell(active, content) {
       <main id="main">${content}</main>
       <nav class="tabbar">${nav()}</nav>
     </div>`;
-  $root.querySelector("[data-logout]").onclick = async (e) => {
+  bindLogout();
+}
+
+function bindLogout() {
+  $root.querySelectorAll("[data-logout]").forEach((el) => (el.onclick = async (e) => {
     e.preventDefault();
     await api("POST", "/logout", {}).catch(() => {});
     ME = null; go("#/login");
-  };
+  }));
 }
 
 const loading = () => `<div class="center muted">Loading…</div>`;
@@ -306,10 +310,12 @@ async function settingsPage() {
               <button class="btn ghost sm" style="margin-top:8px" data-test="${esc(o.id)}">Send a test bill</button></div>`).join("")}
           <form id="addo" style="margin-top:18px;display:flex;gap:8px"><input id="oname" placeholder="New branch name" maxlength="100" required><button class="btn ghost" type="submit">Add</button></form>
         </div>
-        <div class="card"><h2>Account</h2><dl class="kv"><dt>Name</dt><dd>${esc(me.user_name)}</dd><dt>Email</dt><dd>${esc(me.email)}</dd><dt>Plan</dt><dd style="text-transform:capitalize">${esc(me.plan)}</dd></dl></div>
+        <div class="card"><h2>Account</h2><dl class="kv"><dt>Name</dt><dd>${esc(me.user_name)}</dd><dt>Email</dt><dd>${esc(me.email)}</dd><dt>Plan</dt><dd style="text-transform:capitalize">${esc(me.plan)}</dd></dl>
+          <button class="btn ghost block" data-logout>Log out</button></div>
       </div>
     </div>`;
 
+  bindLogout();
   const rules = $root.querySelector("#rules");
   rules.onsubmit = async (e) => {
     e.preventDefault();
