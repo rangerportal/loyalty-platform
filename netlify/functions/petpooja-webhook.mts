@@ -24,6 +24,16 @@ function safeEqual(a: string, b: string): boolean {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const statusPage = (ok: boolean, message: string) =>
+  new Response(
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Petpooja webhook</title><style>body{font-family:system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;color:#1f2933}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:${ok ? "#2f9e44" : "#c92a2a"};margin-right:8px}
+p{color:#52606d;line-height:1.5}</style></head><body><h1><span class="dot"></span>${ok ? "Webhook is working" : "Webhook link problem"}</h1>
+<p>${message}</p></body></html>`,
+    { status: ok ? 200 : 401, headers: { "content-type": "text/html; charset=utf-8" } },
+  );
+
 export default async (req: Request) => {
   const dbUrl = Netlify.env.get("DATABASE_URL");
   if (!dbUrl) return json({ error: "Server not configured" }, 500);
@@ -32,11 +42,29 @@ export default async (req: Request) => {
   const url = new URL(req.url);
   const outletId = url.searchParams.get("outlet") ?? "";
   const token = url.searchParams.get("token") ?? req.headers.get("x-webhook-token") ?? "";
-  if (!UUID.test(outletId) || !token) return json({ error: "Missing outlet or token" }, 401);
+  if (!UUID.test(outletId) || !token) {
+    if (req.method === "GET") return statusPage(false, "This link is missing the outlet ID or token.");
+    return json({ error: "Missing outlet or token" }, 401);
+  }
 
   const [outlet] = await sql`select id, webhook_secret, is_active from outlets where id = ${outletId}`;
   if (!outlet || !outlet.is_active || !safeEqual(token, outlet.webhook_secret)) {
+    if (req.method === "GET") return statusPage(false, "This outlet ID or token is not valid. Check the link.");
     return json({ error: "Unauthorized" }, 401);
+  }
+
+  // Opening the link in a browser shows a simple status page
+  if (req.method === "GET") {
+    const [stats] = await sql`
+      select count(*)::int as bills, max(received_at) as last
+      from webhook_events where outlet_id = ${outletId}`;
+    const last = stats.last
+      ? new Date(stats.last).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+      : "none yet";
+    return statusPage(
+      true,
+      `This outlet is connected. Petpooja sends bills to this link automatically.<br>Bills received: <b>${stats.bills}</b><br>Last bill: <b>${last}</b>`,
+    );
   }
 
   // Petpooja may send JSON or form-encoded data
@@ -88,5 +116,5 @@ export default async (req: Request) => {
 
 export const config: Config = {
   path: "/api/petpooja",
-  method: "POST",
+  method: ["GET", "POST"],
 };
