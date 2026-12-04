@@ -1,7 +1,8 @@
 -- =====================================================================
 -- Phase 1: multi-restaurant loyalty + CRM platform (Reelo-style)
--- Every row belongs to one restaurant (tenant). Row-level security makes
--- sure a restaurant's staff only ever see their own data.
+-- Every row belongs to one restaurant (tenant). The server code always
+-- filters by restaurant_id, so a restaurant only ever sees its own data.
+-- Runs on any PostgreSQL 15+ (Neon).
 -- =====================================================================
 
 create extension if not exists pgcrypto;
@@ -19,7 +20,7 @@ create table public.restaurants (
 -- Who can log in to which restaurant's dashboard
 create table public.restaurant_members (
   restaurant_id uuid not null references public.restaurants(id) on delete cascade,
-  user_id       uuid not null references auth.users(id) on delete cascade,
+  user_id       text not null,          -- user id from the login provider (Neon Auth)
   role          text not null default 'staff' check (role in ('owner','manager','staff')),
   created_at    timestamptz not null default now(),
   primary key (restaurant_id, user_id)
@@ -139,15 +140,6 @@ returns text language sql immutable as $$
     else d
   end
   from (select regexp_replace(coalesce(p, ''), '\D', '', 'g') as d) s;
-$$;
-
--- Is the logged-in user a member of this restaurant?
-create or replace function public.is_member(rid uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1 from public.restaurant_members
-    where restaurant_id = rid and user_id = auth.uid()
-  );
 $$;
 
 -- ---------- Core: process one Petpooja order -------------------------
@@ -283,8 +275,6 @@ begin
 end;
 $$;
 
--- Only the server (service role) may call this
-revoke all on function public.process_order(uuid, text, text, text, numeric, text, text, jsonb, timestamptz) from public, anon, authenticated;
 
 -- New restaurants get default loyalty settings automatically
 create or replace function public.create_default_settings()
@@ -297,43 +287,3 @@ $$;
 create trigger restaurants_default_settings
   after insert on public.restaurants
   for each row execute function public.create_default_settings();
-
--- ---------- Row-level security --------------------------------------
-
-alter table public.restaurants        enable row level security;
-alter table public.restaurant_members enable row level security;
-alter table public.outlets            enable row level security;
-alter table public.loyalty_settings   enable row level security;
-alter table public.customers          enable row level security;
-alter table public.orders             enable row level security;
-alter table public.points_ledger      enable row level security;
-alter table public.message_queue      enable row level security;
-alter table public.webhook_events     enable row level security;  -- server only, no policies
-
-create policy "members read their restaurant" on public.restaurants
-  for select to authenticated using (public.is_member(id));
-
-create policy "members see their team" on public.restaurant_members
-  for select to authenticated using (public.is_member(restaurant_id));
-
-create policy "members read outlets" on public.outlets
-  for select to authenticated using (public.is_member(restaurant_id));
-
-create policy "members read settings" on public.loyalty_settings
-  for select to authenticated using (public.is_member(restaurant_id));
-create policy "members update settings" on public.loyalty_settings
-  for update to authenticated using (public.is_member(restaurant_id)) with check (public.is_member(restaurant_id));
-
-create policy "members read customers" on public.customers
-  for select to authenticated using (public.is_member(restaurant_id));
-create policy "members update customers" on public.customers
-  for update to authenticated using (public.is_member(restaurant_id)) with check (public.is_member(restaurant_id));
-
-create policy "members read orders" on public.orders
-  for select to authenticated using (public.is_member(restaurant_id));
-
-create policy "members read points" on public.points_ledger
-  for select to authenticated using (public.is_member(restaurant_id));
-
-create policy "members read messages" on public.message_queue
-  for select to authenticated using (public.is_member(restaurant_id));

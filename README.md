@@ -4,13 +4,17 @@ This is the base of a Reelo-style platform for many restaurants. When a bill is
 settled in Petpooja, the customer is saved, points are added and a WhatsApp
 thank-you message is queued.
 
+**Stack:** Netlify (functions + website) · Neon Postgres (database) · GitHub (auto-deploy)
+
 ## What's inside
 
-| File | What it does |
+| Path | What it does |
 |---|---|
-| `supabase/migrations/..._init.sql` | Database: restaurants, outlets, customers, orders, points history, message queue. Row-level security keeps each restaurant's data private. |
-| `supabase/functions/petpooja-webhook/index.ts` | The URL Petpooja calls for every order. Checks the outlet's secret, saves the raw data and processes the order. |
-| `supabase/functions/petpooja-webhook/parse.ts` | Reads the Petpooja payload (order ID, phone, name, amount, status, items). |
+| `db/migrations/001_init.sql` | Database: restaurants, outlets, customers, orders, points history, message queue, and the `process_order()` function. |
+| `netlify/functions/petpooja-webhook.mts` | The URL Petpooja calls for every order (`/api/petpooja`). Checks the outlet's secret, saves the raw data and processes the order. |
+| `lib/parse.ts` | Reads the Petpooja payload (order ID, phone, name, amount, status, items). |
+| `public/` | The website (the dashboard will go here). |
+| `tests/` | Database tests (`psql -f tests/test_schema.sql`) and parser tests (`npm test`). |
 
 ## How a bill flows
 
@@ -24,31 +28,27 @@ thank-you message is queued.
 
 ## Setup
 
-1. **Create a new Supabase project** (Mumbai region, `ap-south-1`). Keep it separate from your other projects.
-2. **Run the database migration**: paste the `.sql` file into the SQL Editor and run it, or use
-   `supabase link --project-ref <ref>` and then `supabase db push`.
-3. **Deploy the webhook**:
-   ```bash
-   supabase functions deploy petpooja-webhook --no-verify-jwt
-   ```
-4. **Add your restaurant and outlet** in the SQL Editor:
+1. **Neon:** create a project and run `db/migrations/001_init.sql` in the SQL Editor.
+2. **Netlify:** import this GitHub repo as a new site. In **Site configuration → Environment
+   variables**, add `DATABASE_URL` (your Neon connection string) with the **Functions** scope,
+   then redeploy.
+3. **Add a restaurant and outlet** in the Neon SQL Editor:
    ```sql
-   insert into restaurants (name) values ('My Restaurant') returning id;
+   insert into restaurants (name) values ('My Restaurant');
    insert into outlets (restaurant_id, name, petpooja_restaurant_id)
-   values ('<restaurant id>', 'Main Branch', '<petpooja restID>')
+   select id, 'Main Branch', '<petpooja restID>' from restaurants where name = 'My Restaurant'
    returning id, webhook_secret;
    ```
-5. **Give Petpooja this webhook URL** for that outlet:
+4. **Give Petpooja this webhook URL** for that outlet:
    ```
-   https://<project-ref>.supabase.co/functions/v1/petpooja-webhook?outlet=<outlet id>&token=<webhook_secret>
+   https://<your-site>.netlify.app/api/petpooja?outlet=<outlet id>&token=<webhook_secret>
    ```
-6. **Test it with a fake bill**:
+5. **Test it with a fake bill:**
    ```bash
    curl -X POST "<webhook URL>" -H "Content-Type: application/json" \
      -d '{"properties":{"Customer":{"details":{"name":"Test","phone":"9876543210"}},
           "Order":{"details":{"orderID":"TEST1","total":"500","status":"Success","order_type":"Dine In"}}}}'
    ```
-   You should get back `"result":"processed"` and `"points_earned":25`.
 
 ## Change loyalty rules
 
@@ -61,11 +61,11 @@ where restaurant_id = '<id>';
 ## Important: real Petpooja payload
 
 Petpooja's exact data format depends on the integration they turn on for you.
-`parse.ts` handles the common formats. Once real orders arrive, check
-`webhook_events` and adjust the field names in `parse.ts` if `result` shows `error`.
+`lib/parse.ts` handles the common formats. Once real orders arrive, check
+`webhook_events` and adjust the field names if `result` shows `error`.
 
-## Next steps (Phase 1, continued)
+## Next steps
 
-- WhatsApp sender: a worker that sends `message_queue` rows through Gupshup, Interakt or Meta.
+- WhatsApp sender: a scheduled function that sends `message_queue` rows through Gupshup, Interakt or Meta.
 - Scheduled campaigns: birthday messages and "we miss you" messages for customers who haven't visited in 30+ days.
-- Dashboard: login, customer list, points, orders and settings.
+- Dashboard: login (Neon Auth), customer list, points, orders and settings.

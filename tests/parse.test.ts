@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { parsePetpoojaOrder } from "../supabase/functions/petpooja-webhook/parse.ts";
+import { parsePetpoojaOrder } from "../lib/parse.ts";
 
 // Shape similar to Petpooja's order push (properties → Restaurant / Customer / Order / OrderItem)
 const nested = {
