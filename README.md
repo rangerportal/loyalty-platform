@@ -13,8 +13,11 @@ thank-you message is queued.
 | `db/migrations/001_init.sql` | Database: restaurants, outlets, customers, orders, points history, message queue, and the `process_order()` function. |
 | `netlify/functions/petpooja-webhook.mts` | The URL Petpooja calls for every order (`/api/petpooja`). Checks the outlet's secret, saves the raw data and processes the order. |
 | `lib/parse.ts` | Reads the Petpooja payload (order ID, phone, name, amount, status, items). |
-| `public/` | The website (the dashboard will go here). |
-| `tests/` | Database tests (`psql -f tests/test_schema.sql`) and parser tests (`npm test`). |
+| `db/migrations/002_users.sql` | Dashboard logins (`users`), linked to restaurants. |
+| `netlify/functions/app.mts` | Dashboard API at `/api/app/*`: signup, login, stats, customers, points, bills, settings, branches, test bills. |
+| `lib/auth.ts` | Password hashing (scrypt) and signed login cookies. |
+| `public/app/` | The dashboard (plain HTML/CSS/JS, works on phones). Open `/app`. |
+| `tests/` | Database tests (`psql -f tests/test_schema.sql`), parser tests (`npm test`), API tests (`tests/api.test.ts`) and a local dev server (`tests/dev-server.ts`). |
 
 ## How a bill flows
 
@@ -28,10 +31,10 @@ thank-you message is queued.
 
 ## Setup
 
-1. **Neon:** create a project and run `db/migrations/001_init.sql` in the SQL Editor.
+1. **Neon:** create a project and run the files in `db/migrations/` in order in the SQL Editor.
 2. **Netlify:** import this GitHub repo as a new site. In **Site configuration → Environment
-   variables**, add `DATABASE_URL` (your Neon connection string) with the **Functions** scope,
-   then redeploy.
+   variables**, add `DATABASE_URL` (your Neon connection string) and `SESSION_SECRET`
+   (a random string of 40+ characters), then redeploy.
 3. **Add a restaurant and outlet** in the Neon SQL Editor:
    ```sql
    insert into restaurants (name) values ('My Restaurant');
@@ -68,4 +71,4 @@ Petpooja's exact data format depends on the integration they turn on for you.
 
 - WhatsApp sender: a scheduled function that sends `message_queue` rows through Gupshup, Interakt or Meta.
 - Scheduled campaigns: birthday messages and "we miss you" messages for customers who haven't visited in 30+ days.
-- Dashboard: login (Neon Auth), customer list, points, orders and settings.
+- Password reset by email, and staff accounts with limited access.
